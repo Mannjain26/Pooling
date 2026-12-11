@@ -7,6 +7,9 @@
 
 if (!isset($page_title)) $page_title = 'RideShare';
 $site_name = 'RideShare';
+if (function_exists('sync_session_user')) {
+    sync_session_user();
+}
 $nav_user_id   = current_user_id();
 $nav_user_name = e($_SESSION['user_name'] ?? '');
 $nav_role      = current_role();
@@ -111,10 +114,22 @@ $nav_role      = current_role();
                 <svg class="w-4 h-4 text-[#FF6B4A]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/></svg>
                 Incoming Requests
               </a>
+              <a href="/driver-logs.php" class="dropdown-item">
+                <svg class="w-4 h-4 text-[#0F3D2E]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+                Trip Logs
+              </a>
             <?php elseif ($nav_role === 'admin'): ?>
               <a href="/admin/index.php" class="dropdown-item font-bold text-[#DC2626]">
                 <svg class="w-4 h-4 text-[#DC2626]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
                 Admin Panel
+              </a>
+              <a href="/admin/logs.php" class="dropdown-item">
+                <svg class="w-4 h-4 text-[#0F3D2E]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
+                Activity Logs
+              </a>
+              <a href="/admin/messages.php" class="dropdown-item">
+                <svg class="w-4 h-4 text-[#0F3D2E]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>
+                Contact Messages
               </a>
             <?php endif; ?>
 
@@ -157,50 +172,26 @@ $nav_role      = current_role();
     <a href="/about.php"       class="block px-3 py-2 rounded-lg font-semibold text-sm <?= (basename($_SERVER['PHP_SELF']) == 'about.php') ? 'bg-[#F2EDE0] text-[#0F3D2E]' : 'text-[#4A5A54]' ?>">About</a>
     <a href="/contact.php"     class="block px-3 py-2 rounded-lg font-semibold text-sm <?= (basename($_SERVER['PHP_SELF']) == 'contact.php') ? 'bg-[#F2EDE0] text-[#0F3D2E]' : 'text-[#4A5A54]' ?>">Contact</a>
     <?php if ($nav_role === 'driver'): ?>
-      <div class="pt-2">
+      <div class="pt-2 space-y-2">
+        <a href="/driver-logs.php" class="block px-3 py-2 rounded-lg font-semibold text-sm text-[#4A5A54]">Trip Logs</a>
         <a href="/offer-ride.php" class="block w-full text-center btn-primary py-2.5 text-xs uppercase">
           + Offer a Ride
         </a>
+      </div>
+    <?php elseif ($nav_role === 'admin'): ?>
+      <div class="pt-2 space-y-1">
+        <a href="/admin/index.php" class="block px-3 py-2 rounded-lg font-semibold text-sm text-[#DC2626]">Admin Panel</a>
+        <a href="/admin/logs.php" class="block px-3 py-2 rounded-lg font-semibold text-sm text-[#4A5A54]">Activity Logs</a>
+        <a href="/admin/messages.php" class="block px-3 py-2 rounded-lg font-semibold text-sm text-[#4A5A54]">Contact Messages</a>
       </div>
     <?php endif; ?>
   </div>
 </header>
 
 <!-- Flash Alerts Container -->
-<?php
-$flash_success = flash('success');
-$flash_error   = flash('error');
-$flash_info    = flash('info');
-?>
-<?php if ($flash_success || $flash_error || $flash_info): ?>
+<?php if (!empty($_SESSION['flash'])): ?>
   <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-4">
-    <?php if ($flash_success): ?>
-      <div class="p-4 rounded-xl bg-[#E8F5E9] border border-[#C8E6C9] text-[#1B5E20] flex items-center justify-between text-sm shadow-sm" role="alert">
-        <div class="flex items-center gap-2.5">
-          <svg class="w-5 h-5 text-[#1B5E20] shrink-0" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/></svg>
-          <span class="font-medium"><?= e($flash_success) ?></span>
-        </div>
-        <button onclick="this.parentElement.remove()" class="text-[#1B5E20] opacity-70 hover:opacity-100">&times;</button>
-      </div>
-    <?php endif; ?>
-    <?php if ($flash_error): ?>
-      <div class="p-4 rounded-xl bg-[#FEE2E2] border border-[#FECACA] text-[#991B1B] flex items-center justify-between text-sm shadow-sm" role="alert">
-        <div class="flex items-center gap-2.5">
-          <svg class="w-5 h-5 text-[#991B1B] shrink-0" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z" clip-rule="evenodd"/></svg>
-          <span class="font-medium"><?= e($flash_error) ?></span>
-        </div>
-        <button onclick="this.parentElement.remove()" class="text-[#991B1B] opacity-70 hover:opacity-100">&times;</button>
-      </div>
-    <?php endif; ?>
-    <?php if ($flash_info): ?>
-      <div class="p-4 rounded-xl bg-[#FFF6DB] border border-[#FFE699] text-[#9A6700] flex items-center justify-between text-sm shadow-sm" role="alert">
-        <div class="flex items-center gap-2.5">
-          <svg class="w-5 h-5 text-[#9A6700] shrink-0" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z" clip-rule="evenodd"/></svg>
-          <span class="font-medium"><?= e($flash_info) ?></span>
-        </div>
-        <button onclick="this.parentElement.remove()" class="text-[#9A6700] opacity-70 hover:opacity-100">&times;</button>
-      </div>
-    <?php endif; ?>
+    <?php render_flash(); ?>
   </div>
 <?php endif; ?>
 

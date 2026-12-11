@@ -49,6 +49,40 @@
 /* ── Reusable Component Design System ────────────────────────── */
 @layer utilities {
 
+  /* ─ Page Container ─ */
+  .page-container {
+    max-width: 80rem;
+    margin-left: auto;
+    margin-right: auto;
+    padding: 2.5rem 1rem;
+  }
+  @media (min-width: 640px) {
+    .page-container { padding-left: 1.5rem; padding-right: 1.5rem; }
+  }
+  @media (min-width: 1024px) {
+    .page-container { padding-left: 2rem; padding-right: 2rem; }
+  }
+
+  .form-group {
+    margin-bottom: 1.15rem;
+  }
+
+  .form-select {
+    width: 100%;
+    padding: 0.65rem 0.95rem;
+    border-radius: 0.75rem;
+    border: 1px solid #E5DFD1;
+    background-color: #FFFFFF;
+    color: #1A2421;
+    font-size: 0.875rem;
+    transition: all 0.2s ease;
+    outline: none;
+  }
+  .form-select:focus {
+    border-color: #0F3D2E;
+    box-shadow: 0 0 0 3px rgba(15, 61, 46, 0.12);
+  }
+
   /* ─ Primary Coral CTA Button ─ */
   .btn-primary {
     display: inline-flex;

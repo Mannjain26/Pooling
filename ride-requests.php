@@ -1,7 +1,8 @@
 <?php
 /**
  * ride-requests.php — Review & manage booking requests for driver's rides
- * Driver can accept or reject requests with atomic seat reservation.
+ * Atomic seat reservation with FOR UPDATE row-locking, transaction-wrapped activity logs,
+ * and pagination.
  */
 require_once __DIR__ . '/includes/db.php';
 require_once __DIR__ . '/includes/csrf.php';
@@ -11,25 +12,26 @@ require_once __DIR__ . '/includes/functions.php';
 require_login('driver');
 
 $pdo = db();
-$driver_id = current_user_id();
+$driver_id   = current_user_id();
+$driver_name = $_SESSION['user_name'] ?? 'Driver';
 
-// Handle Accept / Reject actions
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verify_csrf_or_die();
 
     $booking_id = (int)($_POST['booking_id'] ?? 0);
     $action     = $_POST['action'] ?? '';
 
-    if ($booking_id > 0 && in_array($action, ['accept', 'reject'])) {
+    if ($booking_id > 0 && in_array($action, ['accept', 'reject'], true)) {
         try {
             $pdo->beginTransaction();
 
-            // Lock booking and parent ride row
             $b_stmt = $pdo->prepare("
-                SELECT b.id, b.ride_id, b.seats_requested, b.status AS booking_status,
-                       r.driver_id, r.available_seats, r.status AS ride_status
+                SELECT b.id, b.ride_id, b.seats_requested, b.total_price, b.status AS booking_status,
+                       r.driver_id, r.available_seats, r.status AS ride_status, r.origin, r.destination,
+                       u.name AS passenger_name
                 FROM bookings b
                 JOIN rides r ON b.ride_id = r.id
+                JOIN users u ON b.passenger_id = u.id
                 WHERE b.id = :bid AND r.driver_id = :did
                 FOR UPDATE
             ");
@@ -42,6 +44,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             } elseif ($b['booking_status'] !== 'pending') {
                 $pdo->rollBack();
                 flash_set('error', 'This request has already been processed (current status: ' . $b['booking_status'] . ').');
+            } elseif ($b['ride_status'] !== 'published') {
+                $pdo->rollBack();
+                flash_set('error', 'Cannot process request because this ride is ' . $b['ride_status'] . '.');
             } elseif ($action === 'accept') {
                 $seats_req = (int)$b['seats_requested'];
                 $avail     = (int)$b['available_seats'];
@@ -50,29 +55,47 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $pdo->rollBack();
                     flash_set('error', 'Cannot accept request: Not enough remaining seats available (' . $avail . ' available, ' . $seats_req . ' requested).');
                 } else {
-                    // Update booking status to confirmed
                     $upd_b = $pdo->prepare("UPDATE bookings SET status = 'confirmed' WHERE id = :bid");
                     $upd_b->execute([':bid' => $booking_id]);
 
-                    // Deduct seats atomically
                     $upd_r = $pdo->prepare("UPDATE rides SET available_seats = available_seats - :seats WHERE id = :rid");
                     $upd_r->execute([':seats' => $seats_req, ':rid' => $b['ride_id']]);
+
+                    log_activity(
+                        $pdo,
+                        $driver_id,
+                        'driver',
+                        'booking_accepted',
+                        'booking',
+                        $booking_id,
+                        "Driver {$driver_name} accepted {$b['passenger_name']}: {$b['origin']} -> {$b['destination']}, {$seats_req} seats, Rs " . number_format((float)$b['total_price'], 2)
+                    );
 
                     $pdo->commit();
                     flash_set('success', 'Booking request #' . $booking_id . ' accepted! Seats reserved.');
                 }
             } elseif ($action === 'reject') {
-                // Update booking status to rejected without altering seats
                 $upd_b = $pdo->prepare("UPDATE bookings SET status = 'rejected' WHERE id = :bid");
                 $upd_b->execute([':bid' => $booking_id]);
+
+                log_activity(
+                    $pdo,
+                    $driver_id,
+                    'driver',
+                    'booking_rejected',
+                    'booking',
+                    $booking_id,
+                    "Driver {$driver_name} rejected {$b['passenger_name']} on {$b['origin']} -> {$b['destination']}"
+                );
 
                 $pdo->commit();
                 flash_set('success', 'Booking request #' . $booking_id . ' has been rejected.');
             }
-        } catch (PDOException $e) {
+        } catch (Throwable $e) {
             if ($pdo->inTransaction()) {
                 $pdo->rollBack();
             }
+            error_log('[RideRequests] Action error: ' . $e->getMessage());
             flash_set('error', 'Database error while processing booking request.');
         }
     }
@@ -80,12 +103,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 // Filter parameters
-$ride_filter = (int)($_GET['ride_id'] ?? 0);
-$status_filter = $_GET['status'] ?? 'pending';
+$ride_filter      = (int)($_GET['ride_id'] ?? 0);
+$status_filter    = $_GET['status'] ?? 'pending';
+$page             = max(1, (int)($_GET['page'] ?? 1));
 $allowed_statuses = ['all', 'pending', 'confirmed', 'rejected', 'cancelled'];
-if (!in_array($status_filter, $allowed_statuses)) $status_filter = 'pending';
+if (!in_array($status_filter, $allowed_statuses, true)) {
+    $status_filter = 'pending';
+}
 
-// Query all requests on driver's rides
 $sql = "
     SELECT b.*,
            r.origin, r.destination, r.departure_at, r.available_seats, r.total_seats,
@@ -101,22 +126,26 @@ if ($ride_filter > 0) {
     $sql .= " AND r.id = :rid";
     $params[':rid'] = $ride_filter;
 }
-
 if ($status_filter !== 'all') {
     $sql .= " AND b.status = :status";
     $params[':status'] = $status_filter;
 }
+$sql .= " ORDER BY b.created_at DESC, b.id DESC";
 
-$sql .= " ORDER BY b.created_at DESC";
+try {
+    $result   = paginate($sql, $params, $page, 10);
+    $requests = $result['items'];
 
-$stmt = $pdo->prepare($sql);
-$stmt->execute($params);
-$requests = $stmt->fetchAll();
-
-// Get list of driver's rides for quick dropdown filter
-$rides_list_stmt = $pdo->prepare("SELECT id, origin, destination, departure_at FROM rides WHERE driver_id = :did ORDER BY departure_at DESC LIMIT 20");
-$rides_list_stmt->execute([':did' => $driver_id]);
-$driver_rides_list = $rides_list_stmt->fetchAll();
+    $rides_list_stmt = $pdo->prepare("SELECT id, origin, destination, departure_at FROM rides WHERE driver_id = :did ORDER BY departure_at DESC LIMIT 20");
+    $rides_list_stmt->execute([':did' => $driver_id]);
+    $driver_rides_list = $rides_list_stmt->fetchAll();
+} catch (Throwable $e) {
+    error_log('[RideRequests] Fetch error: ' . $e->getMessage());
+    $result = ['items' => [], 'total' => 0, 'pages' => 1, 'page' => 1, 'per_page' => 10];
+    $requests = [];
+    $driver_rides_list = [];
+    flash_set('error', 'Unable to load booking requests right now.');
+}
 
 $page_title = 'Ride Requests';
 require_once __DIR__ . '/includes/header.php';
@@ -125,39 +154,35 @@ require_once __DIR__ . '/includes/header.php';
 <div class="page-container">
   <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-8">
     <div>
-      <h1 class="text-2xl sm:text-3xl font-extrabold text-gray-900">Passenger Ride Requests</h1>
-      <p class="text-gray-600 text-sm mt-1">Review passenger booking requests, approve confirmed travelers, or reject requests.</p>
+      <h1 class="text-2xl sm:text-3xl font-extrabold text-[#0B2E25] font-['Sora']">Passenger Ride Requests</h1>
+      <p class="text-[#4A5A54] text-sm mt-1">Review passenger booking requests, approve travelers, or decline requests.</p>
     </div>
-    <a href="/my-rides.php" class="px-4 py-2 rounded-xl border border-gray-300 text-sm font-semibold text-gray-700 hover:bg-gray-50 transition">
-      &larr; Back to My Rides
-    </a>
+    <div class="flex items-center gap-2">
+      <a href="/driver-logs.php" class="btn-secondary py-2 px-4 text-xs font-semibold">Trip Logs</a>
+      <a href="/my-rides.php" class="btn-secondary py-2 px-4 text-xs font-semibold">&larr; My Rides</a>
+    </div>
   </div>
 
-  <?= render_flash() ?>
+  <?php render_flash(); ?>
 
   <!-- Filters Row -->
-  <div class="bg-white rounded-2xl p-4 sm:p-5 border border-gray-200 shadow-sm mb-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
-    <!-- Status Tabs -->
+  <div class="card p-4 sm:p-5 mb-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
     <div class="flex items-center gap-1 overflow-x-auto">
-      <a href="/ride-requests.php?status=pending<?= $ride_filter ? '&ride_id='.$ride_filter : '' ?>" 
-         class="px-3.5 py-1.5 rounded-lg text-xs font-bold transition <?= $status_filter === 'pending' ? 'bg-amber-100 text-amber-900' : 'text-gray-600 hover:bg-gray-100' ?>">
-        Pending
-      </a>
-      <a href="/ride-requests.php?status=confirmed<?= $ride_filter ? '&ride_id='.$ride_filter : '' ?>" 
-         class="px-3.5 py-1.5 rounded-lg text-xs font-bold transition <?= $status_filter === 'confirmed' ? 'bg-green-100 text-green-900' : 'text-gray-600 hover:bg-gray-100' ?>">
-        Confirmed
-      </a>
-      <a href="/ride-requests.php?status=all<?= $ride_filter ? '&ride_id='.$ride_filter : '' ?>" 
-         class="px-3.5 py-1.5 rounded-lg text-xs font-bold transition <?= $status_filter === 'all' ? 'bg-blue-100 text-blue-900' : 'text-gray-600 hover:bg-gray-100' ?>">
-        All Statuses
-      </a>
+      <?php
+      $tabs = ['pending' => 'Pending', 'confirmed' => 'Confirmed', 'rejected' => 'Rejected', 'cancelled' => 'Cancelled', 'all' => 'All'];
+      foreach ($tabs as $sKey => $sLabel):
+      ?>
+        <a href="/ride-requests.php?status=<?= $sKey ?><?= $ride_filter ? '&ride_id=' . $ride_filter : '' ?>"
+           class="px-3.5 py-1.5 rounded-lg text-xs font-bold transition <?= $status_filter === $sKey ? 'bg-[#0F3D2E] text-white' : 'text-[#4A5A54] hover:bg-[#FAF6EE]' ?>">
+          <?= e($sLabel) ?>
+        </a>
+      <?php endforeach; ?>
     </div>
 
-    <!-- Ride Filter Dropdown -->
     <div class="flex items-center gap-2">
-      <span class="text-xs font-semibold text-gray-500 uppercase">Ride:</span>
-      <select onchange="window.location.href = '/ride-requests.php?status=<?= $status_filter ?>&ride_id=' + this.value" 
-              class="px-3 py-1.5 rounded-lg border border-gray-300 text-xs text-gray-700 focus:outline-none max-w-xs">
+      <span class="text-xs font-semibold text-[#7A8D86] uppercase">Ride:</span>
+      <select onchange="window.location.href = '/ride-requests.php?status=<?= e($status_filter) ?>&ride_id=' + this.value"
+              class="form-input py-1.5 text-xs max-w-xs bg-white">
         <option value="0">All My Rides</option>
         <?php foreach ($driver_rides_list as $dr): ?>
           <option value="<?= $dr['id'] ?>" <?= $ride_filter === (int)$dr['id'] ? 'selected' : '' ?>>
@@ -169,55 +194,42 @@ require_once __DIR__ . '/includes/header.php';
   </div>
 
   <?php if (empty($requests)): ?>
-    <div class="bg-white rounded-2xl border border-gray-200 p-12 text-center">
-      <div class="w-16 h-16 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center mx-auto mb-4">
-        <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6 6 0 10-12 0v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/>
-        </svg>
-      </div>
-      <h3 class="text-lg font-bold text-gray-900 mb-1">No requests found</h3>
-      <p class="text-sm text-gray-500">There are no passenger requests matching this view.</p>
+    <div class="card p-12 text-center">
+      <h3 class="text-lg font-bold text-[#0B2E25] font-['Sora'] mb-1">No requests found</h3>
+      <p class="text-sm text-[#4A5A54]">There are no passenger requests matching this filter.</p>
     </div>
   <?php else: ?>
     <div class="space-y-4">
       <?php foreach ($requests as $req): ?>
-        <div class="bg-white rounded-2xl border border-gray-200 p-5 sm:p-6 shadow-sm hover:border-gray-300 transition-colors">
+        <div class="card p-5 sm:p-6">
           <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
 
-            <!-- Passenger and Trip Details -->
             <div class="space-y-3 flex-1">
               <div class="flex items-center gap-3 flex-wrap">
-                <span class="font-bold text-base text-gray-900"><?= e($req['passenger_name']) ?></span>
-                <span class="text-xs text-gray-400">requested</span>
-                <span class="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-blue-100 text-blue-800">
+                <span class="font-bold text-base text-[#0B2E25] font-['Sora']"><?= e($req['passenger_name']) ?></span>
+                <span class="text-xs text-[#7A8D86]">requested</span>
+                <span class="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-[#FFF6DB] text-[#9A6700] border border-[#FFE699]">
                   <?= (int)$req['seats_requested'] ?> <?= (int)$req['seats_requested'] === 1 ? 'seat' : 'seats' ?>
                 </span>
                 <?= render_badge($req['status']) ?>
               </div>
 
-              <!-- Route info -->
-              <div class="flex flex-wrap items-center gap-x-6 gap-y-1 text-xs sm:text-sm text-gray-600">
-                <div class="font-medium text-gray-900">
-                  <?= e($req['origin']) ?> &rarr; <?= e($req['destination']) ?>
-                </div>
-                <div><?= date('D, M j, Y · g:i A', strtotime($req['departure_at'])) ?></div>
-                <div class="text-gray-500">
-                  Remaining capacity on ride: <strong><?= (int)$req['available_seats'] ?></strong> seats
-                </div>
+              <div class="flex flex-wrap items-center gap-x-6 gap-y-1 text-xs sm:text-sm text-[#4A5A54]">
+                <span class="font-semibold text-[#0B2E25]"><?= e($req['origin']) ?> &rarr; <?= e($req['destination']) ?></span>
+                <span><?= date('D, M j, Y · g:i A', strtotime($req['departure_at'])) ?></span>
+                <span>Remaining capacity: <strong><?= (int)$req['available_seats'] ?></strong> seats</span>
               </div>
 
-              <!-- Message note -->
               <?php if (!empty($req['message'])): ?>
-                <div class="text-xs text-gray-600 bg-gray-50 p-3 rounded-xl border border-gray-100">
-                  <span class="font-bold text-gray-700">Passenger message:</span>
+                <div class="text-xs text-[#4A5A54] bg-[#FAF6EE] p-3 rounded-xl border border-[#E5DFD1]">
+                  <span class="font-bold text-[#0B2E25]">Passenger note:</span>
                   <p class="mt-0.5 italic">"<?= e($req['message']) ?>"</p>
                 </div>
               <?php endif; ?>
 
-              <!-- Contact if confirmed -->
               <?php if ($req['status'] === 'confirmed'): ?>
-                <div class="flex items-center gap-4 text-xs font-semibold text-green-700 bg-green-50 p-2.5 rounded-xl border border-green-100">
-                  <span>✉ Email: <?= e($req['passenger_email']) ?></span>
+                <div class="flex items-center gap-4 text-xs font-semibold text-[#15803D] bg-[#E8F5E9] p-2.5 rounded-xl border border-[#C8E6C9]">
+                  <span>✉️ Email: <?= e($req['passenger_email']) ?></span>
                   <?php if ($req['passenger_phone']): ?>
                     <span>📞 Phone: <?= e($req['passenger_phone']) ?></span>
                   <?php endif; ?>
@@ -225,28 +237,25 @@ require_once __DIR__ . '/includes/header.php';
               <?php endif; ?>
             </div>
 
-            <!-- Total Price & Actions -->
-            <div class="flex items-center justify-between lg:justify-end gap-6 pt-3 lg:pt-0 border-t lg:border-t-0 border-gray-100 shrink-0">
+            <div class="flex items-center justify-between lg:justify-end gap-6 pt-3 lg:pt-0 border-t lg:border-t-0 border-[#E5DFD1] shrink-0">
               <div class="text-left lg:text-right">
-                <span class="text-xs text-gray-500 block">Total Fare</span>
-                <span class="text-xl font-extrabold text-gray-900"><?= format_currency($req['total_price']) ?></span>
-                <span class="text-xs text-gray-400 block"><?= format_currency($req['price_per_seat_snapshot']) ?>/seat</span>
+                <span class="text-xs text-[#7A8D86] block">Total Fare</span>
+                <span class="text-xl font-extrabold text-[#0B2E25] font-['Sora']"><?= format_currency($req['total_price']) ?></span>
+                <span class="text-xs text-[#7A8D86] block"><?= format_currency($req['price_per_seat_snapshot']) ?>/seat</span>
               </div>
 
               <?php if ($req['status'] === 'pending'): ?>
                 <div class="flex items-center gap-2">
-                  <!-- Accept Form -->
-                  <form action="/ride-requests.php" method="POST" onsubmit="return confirm('Accept this passenger and reserve <?= (int)$req['seats_requested'] ?> seat(s)?');">
+                  <form action="/ride-requests.php<?= $ride_filter ? '?ride_id=' . $ride_filter : '' ?>" method="POST" onsubmit="return confirm('Accept this passenger and reserve <?= (int)$req['seats_requested'] ?> seat(s)?');">
                     <?= csrf_field() ?>
                     <input type="hidden" name="booking_id" value="<?= $req['id'] ?>">
                     <input type="hidden" name="action" value="accept">
-                    <button type="submit" class="px-4 py-2 rounded-xl bg-green-600 hover:bg-green-700 text-white text-xs font-bold transition shadow-sm">
+                    <button type="submit" class="btn-pine py-2 px-4 text-xs">
                       Accept &amp; Reserve
                     </button>
                   </form>
 
-                  <!-- Reject Form -->
-                  <form action="/ride-requests.php" method="POST" onsubmit="return confirm('Reject this booking request?');">
+                  <form action="/ride-requests.php<?= $ride_filter ? '?ride_id=' . $ride_filter : '' ?>" method="POST" onsubmit="return confirm('Reject this booking request?');">
                     <?= csrf_field() ?>
                     <input type="hidden" name="booking_id" value="<?= $req['id'] ?>">
                     <input type="hidden" name="action" value="reject">
@@ -256,13 +265,17 @@ require_once __DIR__ . '/includes/header.php';
                   </form>
                 </div>
               <?php endif; ?>
-
             </div>
 
           </div>
         </div>
       <?php endforeach; ?>
     </div>
+
+    <?= render_pagination($result['page'], $result['pages'], [
+        'status'  => $status_filter,
+        'ride_id' => $ride_filter ?: null,
+    ]) ?>
   <?php endif; ?>
 </div>
 

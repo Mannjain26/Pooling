@@ -280,6 +280,20 @@ require_once __DIR__ . '/includes/header.php';
             </div>
           </div>
         </a>
+
+        <a href="/driver-logs.php" class="card p-6 group hover:border-[#0F3D2E]">
+          <div class="flex items-start gap-4">
+            <div class="w-12 h-12 rounded-2xl bg-[#FAF6EE] text-[#0F3D2E] flex items-center justify-center shrink-0 border border-[#E5DFD1] group-hover:scale-105 transition-transform">
+              <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
+              </svg>
+            </div>
+            <div>
+              <h3 class="font-bold text-[#0B2E25] font-['Sora']">Trip &amp; Pickup Logs</h3>
+              <p class="text-xs text-[#4A5A54] mt-1">Review all passengers booked or picked up with date filters.</p>
+            </div>
+          </div>
+        </a>
       <?php endif; ?>
 
       <?php if ($user_role === 'admin'): ?>
@@ -292,7 +306,35 @@ require_once __DIR__ . '/includes/header.php';
             </div>
             <div>
               <h3 class="font-bold text-[#991B1B] font-['Sora']">Admin Panel</h3>
-              <p class="text-xs text-[#4A5A54] mt-1">Manage system accounts, ride audit logs, and status controls.</p>
+              <p class="text-xs text-[#4A5A54] mt-1">Manage users, rides, bookings, and platform logs.</p>
+            </div>
+          </div>
+        </a>
+
+        <a href="/admin/logs.php" class="card p-6 group hover:border-[#0F3D2E]">
+          <div class="flex items-start gap-4">
+            <div class="w-12 h-12 rounded-2xl bg-[#FFF6DB] text-[#0F3D2E] flex items-center justify-center shrink-0 border border-[#FFE699]">
+              <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/>
+              </svg>
+            </div>
+            <div>
+              <h3 class="font-bold text-[#0B2E25] font-['Sora']">Activity Audit Logs</h3>
+              <p class="text-xs text-[#4A5A54] mt-1">Filter audit trails and export CSV or PDF reports.</p>
+            </div>
+          </div>
+        </a>
+
+        <a href="/admin/messages.php" class="card p-6 group hover:border-[#0F3D2E]">
+          <div class="flex items-start gap-4">
+            <div class="w-12 h-12 rounded-2xl bg-[#E8F5E9] text-[#0F3D2E] flex items-center justify-center shrink-0 border border-[#C8E6C9]">
+              <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/>
+              </svg>
+            </div>
+            <div>
+              <h3 class="font-bold text-[#0B2E25] font-['Sora']">Contact Inquiries</h3>
+              <p class="text-xs text-[#4A5A54] mt-1">Read user support messages from the contact form.</p>
             </div>
           </div>
         </a>

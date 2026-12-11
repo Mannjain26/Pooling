@@ -1,9 +1,8 @@
 <?php
 /**
  * book-ride.php — Request seats on a published ride
- * Requires passenger authentication.
- * Transactional row-locking via SELECT ... FOR UPDATE prevents race conditions.
- * Styled with Pine & Cream design tokens and clear UPI/cash disclaimers.
+ * Server-side gender preference enforcement, duplicate check inside transaction after FOR UPDATE,
+ * and atomic activity logging.
  */
 require_once __DIR__ . '/includes/db.php';
 require_once __DIR__ . '/includes/csrf.php';
@@ -13,7 +12,8 @@ require_once __DIR__ . '/includes/functions.php';
 require_login('passenger');
 
 $pdo = db();
-$passenger_id = current_user_id();
+$passenger_id   = current_user_id();
+$passenger_name = $_SESSION['user_name'] ?? 'Passenger';
 
 $ride_id = (int)($_GET['ride_id'] ?? $_POST['ride_id'] ?? 0);
 
@@ -24,9 +24,9 @@ if ($ride_id <= 0) {
 
 // Fetch ride details
 $stmt = $pdo->prepare("
-    SELECT r.*, 
+    SELECT r.*,
            u.id AS driver_id, u.name AS driver_name, u.phone AS driver_phone,
-           v.make_model AS vehicle_name
+           v.make_model AS vehicle_name, v.vehicle_category
     FROM rides r
     JOIN users u ON r.driver_id = u.id
     LEFT JOIN vehicles v ON r.vehicle_id = v.id
@@ -40,27 +40,34 @@ if (!$ride) {
     redirect('/find-rides.php');
 }
 
-// Cannot book own ride
 if ((int)$ride['driver_id'] === $passenger_id) {
     flash_set('error', 'You cannot book seats on a ride you are driving.');
     redirect('/ride-details.php?id=' . $ride_id);
 }
 
-// Check ride status
 if ($ride['status'] !== 'published') {
     flash_set('error', 'This ride is no longer accepting bookings.');
     redirect('/ride-details.php?id=' . $ride_id);
 }
 
-// Check departure time
 if (strtotime($ride['departure_at']) <= time()) {
     flash_set('error', 'This ride has already departed.');
     redirect('/ride-details.php?id=' . $ride_id);
 }
 
-// Check if passenger already has a pending or confirmed booking
+if ((int)$ride['available_seats'] <= 0) {
+    flash_set('error', 'No seats are currently available on this ride.');
+    redirect('/ride-details.php?id=' . $ride_id);
+}
+
+// Fetch live passenger gender from DB (never trust session alone)
+$u_stmt = $pdo->prepare("SELECT gender FROM users WHERE id = :pid LIMIT 1");
+$u_stmt->execute([':pid' => $passenger_id]);
+$passenger_gender = $u_stmt->fetchColumn() ?: null;
+
+// Initial duplicate check (for GET convenience)
 $existing = $pdo->prepare("
-    SELECT id, status FROM bookings 
+    SELECT id, status FROM bookings
     WHERE ride_id = :rid AND passenger_id = :pid AND status IN ('pending', 'confirmed')
     LIMIT 1
 ");
@@ -70,12 +77,23 @@ if ($existing->fetch()) {
     redirect('/my-bookings.php');
 }
 
+// Helper to check gender preference
+$gender_block_msg = null;
+$pref = $ride['gender_preference'] ?? 'any';
+if ($pref !== 'any') {
+    if (empty($passenger_gender)) {
+        $gender_block_msg = 'Please set your gender in your profile before booking this ride.';
+    } elseif ($passenger_gender !== $pref) {
+        $gender_block_msg = 'This ride is restricted to ' . $pref . ' passengers only.';
+    }
+}
+
 $errors = [];
 $seats_requested = 1;
 $message = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    csrf_verify();
+    verify_csrf_or_die();
 
     $seats_requested = (int)($_POST['seats_requested'] ?? 1);
     $message = trim($_POST['message'] ?? '');
@@ -88,19 +106,48 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         try {
             $pdo->beginTransaction();
 
-            // Pessimistic lock row to avoid concurrency races
+            // 1. Pessimistic lock on ride row
             $lockStmt = $pdo->prepare("
-                SELECT id, available_seats, price_per_seat, status, departure_at 
-                FROM rides 
-                WHERE id = :id 
+                SELECT id, available_seats, price_per_seat, status, departure_at, gender_preference, origin, destination
+                FROM rides
+                WHERE id = :id
                 FOR UPDATE
             ");
             $lockStmt->execute([':id' => $ride_id]);
             $lockedRide = $lockStmt->fetch();
 
+            // 2. Re-read passenger gender inside transaction
+            $gLock = $pdo->prepare("SELECT name, gender FROM users WHERE id = :pid FOR UPDATE");
+            $gLock->execute([':pid' => $passenger_id]);
+            $lockedUser = $gLock->fetch();
+            $liveGender = $lockedUser['gender'] ?? null;
+            $liveName   = $lockedUser['name'] ?? $passenger_name;
+
+            // 3. Re-run duplicate booking check INSIDE transaction after FOR UPDATE on ride
+            $dupLock = $pdo->prepare("
+                SELECT id FROM bookings
+                WHERE ride_id = :rid AND passenger_id = :pid AND status IN ('pending', 'confirmed')
+                LIMIT 1
+                FOR UPDATE
+            ");
+            $dupLock->execute([':rid' => $ride_id, ':pid' => $passenger_id]);
+            $hasDuplicate = (bool)$dupLock->fetch();
+
+            $ridePref = $lockedRide['gender_preference'] ?? 'any';
+
             if (!$lockedRide || $lockedRide['status'] !== 'published' || strtotime($lockedRide['departure_at']) <= time()) {
                 $pdo->rollBack();
                 $errors['general'] = 'This ride is no longer available for booking.';
+            } elseif ($hasDuplicate) {
+                $pdo->rollBack();
+                flash_set('warning', 'You already have an active booking request for this ride.');
+                redirect('/my-bookings.php');
+            } elseif ($ridePref !== 'any' && empty($liveGender)) {
+                $pdo->rollBack();
+                $errors['general'] = 'Please set your gender in your profile before booking this ride.';
+            } elseif ($ridePref !== 'any' && $liveGender !== $ridePref) {
+                $pdo->rollBack();
+                $errors['general'] = 'This ride is restricted to ' . $ridePref . ' passengers only.';
             } elseif ($seats_requested > (int)$lockedRide['available_seats']) {
                 $pdo->rollBack();
                 $errors['seats_requested'] = 'Only ' . (int)$lockedRide['available_seats'] . ' seat(s) currently available.';
@@ -109,8 +156,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $total_price = $price_per_seat * $seats_requested;
 
                 $insStmt = $pdo->prepare("
-                    INSERT INTO bookings (ride_id, passenger_id, seats_requested, price_per_seat_snapshot, total_price, status, created_at)
-                    VALUES (:rid, :pid, :seats, :pps, :total, 'pending', NOW())
+                    INSERT INTO bookings (ride_id, passenger_id, seats_requested, price_per_seat_snapshot, total_price, status, message, created_at)
+                    VALUES (:rid, :pid, :seats, :pps, :total, 'pending', :msg, NOW())
                 ");
                 $insStmt->execute([
                     ':rid'   => $ride_id,
@@ -118,14 +165,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ':seats' => $seats_requested,
                     ':pps'   => $price_per_seat,
                     ':total' => $total_price,
+                    ':msg'   => $message !== '' ? $message : null,
                 ]);
+                $booking_id = (int)$pdo->lastInsertId();
+
+                log_activity(
+                    $pdo,
+                    $passenger_id,
+                    'passenger',
+                    'booking_requested',
+                    'booking',
+                    $booking_id,
+                    "Passenger {$liveName} requested {$seats_requested} seat(s) on {$lockedRide['origin']} -> {$lockedRide['destination']} (Driver {$ride['driver_name']})"
+                );
 
                 $pdo->commit();
 
-                flash_set('success', 'Your seat request has been sent to ' . $ride['driver_name'] . '. Once confirmed, you can settle payment at boarding.');
+                flash_set('success', 'Your seat request has been sent to ' . $ride['driver_name'] . '. Once confirmed, settle payment via Cash or UPI at boarding.');
                 redirect('/my-bookings.php');
             }
-        } catch (Exception $e) {
+        } catch (Throwable $e) {
             if ($pdo->inTransaction()) {
                 $pdo->rollBack();
             }
@@ -140,8 +199,7 @@ require_once __DIR__ . '/includes/header.php';
 ?>
 
 <div class="max-w-2xl mx-auto px-4 sm:px-6 lg:px-8 py-10">
-  
-  <!-- Back link -->
+
   <div class="mb-6">
     <a href="/ride-details.php?id=<?= $ride_id ?>" class="text-xs uppercase font-bold tracking-wider text-[#0F3D2E] hover:text-[#FF6B4A] inline-flex items-center gap-1.5 font-['Sora'] transition-colors">
       &larr; Back to Trip Details
@@ -157,20 +215,34 @@ require_once __DIR__ . '/includes/header.php';
   <?php if (isset($errors['general'])): ?>
     <div class="mb-6 p-4 rounded-xl bg-[#FEE2E2] border border-[#FECACA] text-[#991B1B] text-sm">
       <?= e($errors['general']) ?>
+      <?php if (str_contains($errors['general'], 'profile')): ?>
+        <a href="/profile.php" class="ml-2 underline font-bold">Update Profile &rarr;</a>
+      <?php endif; ?>
+    </div>
+  <?php elseif ($gender_block_msg !== null): ?>
+    <div class="mb-6 p-4 rounded-xl bg-[#FFF6DB] border border-[#FFE699] text-[#9A6700] text-sm">
+      <strong>Eligibility Notice:</strong> <?= e($gender_block_msg) ?>
+      <?php if (empty($passenger_gender)): ?>
+        <a href="/profile.php" class="ml-2 underline font-bold text-[#0F3D2E]">Set Gender in Profile &rarr;</a>
+      <?php endif; ?>
     </div>
   <?php endif; ?>
 
-  <!-- Ride Summary Header Card -->
   <div class="bg-[#FAF6EE] rounded-2xl p-6 border border-[#E5DFD1] mb-6 space-y-3">
-    <div class="flex items-center justify-between">
+    <div class="flex items-center justify-between flex-wrap gap-2">
       <span class="text-[11px] font-bold uppercase tracking-wider text-[#0F3D2E] font-['Sora']">Corridor Summary</span>
       <span class="text-xs font-semibold text-[#4A5A54]"><?= date('D, M j, Y · g:i A', strtotime($ride['departure_at'])) ?></span>
     </div>
 
-    <div class="flex items-center gap-3 text-lg font-bold font-['Sora'] text-[#0B2E25]">
+    <div class="flex items-center gap-3 text-lg font-bold font-['Sora'] text-[#0B2E25] flex-wrap">
       <span><?= e($ride['origin']) ?></span>
       <span class="text-[#FF6B4A]">&rarr;</span>
       <span><?= e($ride['destination']) ?></span>
+      <?php if ($pref !== 'any'): ?>
+        <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold <?= $pref === 'female' ? 'bg-pink-100 text-pink-800' : 'bg-sky-100 text-sky-800' ?>">
+          <?= e(gender_preference_label($pref)) ?>
+        </span>
+      <?php endif; ?>
     </div>
 
     <div class="pt-3 border-t border-[#E5DFD1] flex flex-wrap items-center justify-between text-xs text-[#4A5A54] gap-2">
@@ -180,16 +252,12 @@ require_once __DIR__ . '/includes/header.php';
     </div>
   </div>
 
-  <!-- Booking Form -->
   <form action="/book-ride.php" method="POST" class="card p-6 sm:p-8 space-y-6">
     <?= csrf_field() ?>
     <input type="hidden" name="ride_id" value="<?= $ride_id ?>">
 
-    <!-- Seats Selector -->
     <div>
-      <label for="seats_requested" class="form-label">
-        Number of Seats to Reserve *
-      </label>
+      <label for="seats_requested" class="form-label">Number of Seats to Reserve *</label>
       <select id="seats_requested" name="seats_requested" onchange="calculateTotal(this.value)"
               class="form-input sm:w-1/2 font-bold font-['Sora']">
         <?php for ($i = 1; $i <= (int)$ride['available_seats']; $i++): ?>
@@ -203,16 +271,12 @@ require_once __DIR__ . '/includes/header.php';
       <?php endif; ?>
     </div>
 
-    <!-- Note to Driver -->
     <div>
-      <label for="message" class="form-label">
-        Pickup Landmark Note (Optional)
-      </label>
+      <label for="message" class="form-label">Pickup Landmark Note (Optional)</label>
       <textarea id="message" name="message" rows="3" placeholder="e.g. Near Vijay Nagar Square, carrying one backpack"
                 class="form-input"><?= e($message) ?></textarea>
     </div>
 
-    <!-- Live Calculation Breakdown Card -->
     <div class="p-5 rounded-2xl bg-[#FAF6EE] border border-[#E5DFD1] space-y-2 text-sm">
       <div class="flex justify-between text-[#4A5A54]">
         <span>Contribution per seat:</span>
@@ -228,18 +292,16 @@ require_once __DIR__ . '/includes/header.php';
           <?= format_currency((float)$ride['price_per_seat'] * $seats_requested) ?>
         </span>
       </div>
-      <div class="pt-2 text-xs text-[#7A8D86] flex items-center gap-1.5">
-        <span>💡</span>
-        <span>No advance payment. Pay directly via Google Pay / PhonePe / Cash when you board.</span>
+      <div class="pt-2 text-xs text-[#7A8D86]">
+        No advance online payment. Pay directly via Cash or UPI when you board.
       </div>
     </div>
 
-    <!-- Actions -->
     <div class="flex items-center justify-end gap-3 pt-4 border-t border-[#E5DFD1]">
       <a href="/ride-details.php?id=<?= $ride_id ?>" class="btn-secondary py-2.5 px-5 text-xs font-semibold">
         Cancel
       </a>
-      <button type="submit" class="btn-primary py-3 px-6 text-xs uppercase tracking-wider">
+      <button type="submit" class="btn-primary py-3 px-6 text-xs uppercase tracking-wider" <?= $gender_block_msg !== null ? 'disabled title="' . e($gender_block_msg) . '"' : '' ?>>
         Confirm &amp; Request Booking
       </button>
     </div>

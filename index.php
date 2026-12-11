@@ -47,7 +47,7 @@ $page_description = 'India’s trusted community carpooling platform. Connect wi
         </h1>
 
         <p class="text-base sm:text-lg text-[#E5DFD1] max-w-xl leading-relaxed">
-          Cut your daily intercity travel costs by splitting fuel with fellow commuters. Clean cars, verified members, and zero platform commission.
+          Cut your daily intercity travel costs by splitting fuel with fellow commuters. Registered members, clear pricing, and zero platform commission.
         </p>
 
         <!-- Quick Corridor Pill Badges -->
@@ -168,7 +168,7 @@ $page_description = 'India’s trusted community carpooling platform. Connect wi
     <div class="grid grid-cols-1 sm:grid-cols-3 gap-8 text-center divide-y sm:divide-y-0 sm:divide-x divide-[#E5DFD1]">
       <div class="pt-4 sm:pt-0">
         <p class="text-3xl lg:text-4xl font-extrabold text-[#0F3D2E] font-['Sora'] tabular-nums"><?= number_format($stat_users ?: 0) ?></p>
-        <p class="text-xs uppercase tracking-wider font-semibold text-[#4A5A54] mt-1">Active Verified Commuters</p>
+        <p class="text-xs uppercase tracking-wider font-semibold text-[#4A5A54] mt-1">Active Registered Commuters</p>
       </div>
       <div class="pt-4 sm:pt-0">
         <p class="text-3xl lg:text-4xl font-extrabold text-[#0F3D2E] font-['Sora'] tabular-nums"><?= number_format($stat_rides ?: 0) ?></p>
@@ -202,7 +202,7 @@ $page_description = 'India’s trusted community carpooling platform. Connect wi
         <span class="inline-block px-3 py-1 bg-[#0F3D2E] text-[#FAF6EE] text-xs font-bold rounded-full font-['Sora'] mb-3">STEP 01</span>
         <h3 class="text-lg font-bold text-[#0B2E25] mb-2 font-['Sora']">Create Your Profile</h3>
         <p class="text-sm text-[#4A5A54] leading-relaxed">
-          Sign up with your phone number and email as a passenger or register your car to offer seats as a verified driver.
+          Sign up with your phone number and email as a passenger or register your vehicle to offer seats as a driver.
         </p>
       </div>
 
@@ -243,7 +243,7 @@ $page_description = 'India’s trusted community carpooling platform. Connect wi
     <div class="text-center max-w-2xl mx-auto mb-16">
       <span class="text-xs font-bold uppercase tracking-widest text-[#0F3D2E] font-['Sora']">Platform Advantages</span>
       <h2 class="text-3xl sm:text-4xl font-extrabold text-[#0B2E25] mt-1">Built for Daily Indian Commuters</h2>
-      <p class="mt-3 text-sm sm:text-base text-[#4A5A54]">Smart economic sense combined with verified safety and environmental responsibility.</p>
+      <p class="mt-3 text-sm sm:text-base text-[#4A5A54]">Smart economic sense combined with accountable profiles and environmental responsibility.</p>
     </div>
 
     <div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -284,7 +284,7 @@ $page_description = 'India’s trusted community carpooling platform. Connect wi
             <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
           </div>
           <div>
-            <h3 class="font-bold text-[#0B2E25] mb-1 font-['Sora']">Verified Community Profiles</h3>
+            <h3 class="font-bold text-[#0B2E25] mb-1 font-['Sora']">Registered Community Profiles</h3>
             <p class="text-xs text-[#4A5A54] leading-relaxed">
               Registered emails, phones, and driver vehicle registration data are strictly recorded for platform accountability.
             </p>
@@ -345,7 +345,7 @@ $page_description = 'India’s trusted community carpooling platform. Connect wi
   <div class="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 text-center space-y-6">
     <h2 class="text-3xl sm:text-4xl font-extrabold font-['Sora'] text-[#FAF6EE]">Ready to Travel Smarter &amp; Cheaper?</h2>
     <p class="text-[#E5DFD1] text-base max-w-xl mx-auto">
-      Join verified daily commuters across your region today. Registration takes less than 60 seconds.
+      Join registered daily commuters across your region today. Registration takes less than 60 seconds.
     </p>
     <div class="flex flex-wrap gap-4 justify-center pt-2">
       <?php if (!is_logged_in()): ?>

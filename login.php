@@ -32,31 +32,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     // ── Authenticate ───────────────────────────────────────────
     if (empty($errors)) {
-        $stmt = db()->prepare(
-            'SELECT id, name, email, password_hash, role, status
-               FROM users
-              WHERE email = ?
-              LIMIT 1'
-        );
-        $stmt->execute([$email]);
-        $user = $stmt->fetch();
+        try {
+            $stmt = db()->prepare(
+                'SELECT id, name, email, gender, password_hash, role, status
+                   FROM users
+                  WHERE email = ?
+                  LIMIT 1'
+            );
+            $stmt->execute([$email]);
+            $user = $stmt->fetch();
 
-        if (!$user || !password_verify($password, $user['password_hash'])) {
-            // Use a generic message to avoid user enumeration
-            $errors['general'] = 'Invalid email or password.';
-        } elseif ($user['status'] === 'suspended') {
-            $errors['general'] = 'Your account has been suspended. Please contact support.';
-        } else {
-            login_user($user);
-            flash_set('success', 'Welcome back, ' . $user['name'] . '!');
+            if (!$user || !password_verify($password, $user['password_hash'])) {
+                $errors['general'] = 'Invalid email or password.';
+            } elseif ($user['status'] === 'suspended') {
+                $errors['general'] = 'Your account has been suspended. Please contact support.';
+            } else {
+                login_user($user);
+                flash_set('success', 'Welcome back, ' . $user['name'] . '!');
 
-            // Redirect to originally requested page or dashboard
-            $next = $_GET['next'] ?? '/dashboard.php';
-            // Prevent open redirect: only allow relative paths on this host
-            if (!str_starts_with($next, '/') || str_starts_with($next, '//')) {
-                $next = '/dashboard.php';
+                $next = $_GET['next'] ?? '/dashboard.php';
+                if (!str_starts_with($next, '/') || str_starts_with($next, '//')) {
+                    $next = '/dashboard.php';
+                }
+                redirect($next);
             }
-            redirect($next);
+        } catch (Throwable $e) {
+            error_log('[Login] Auth error: ' . $e->getMessage());
+            $errors['general'] = 'Unable to sign in right now. Please try again.';
         }
     }
 }
@@ -66,20 +68,17 @@ $page_description = 'Sign in to your RideShare account to find and manage rides.
 ?>
 <?php require_once __DIR__ . '/includes/header.php'; ?>
 
-<div class="min-h-screen bg-gradient-to-br from-blue-50 via-white to-indigo-50 flex items-center justify-center py-12 px-4">
+<div class="min-h-screen bg-[#FAF6EE] flex items-center justify-center py-12 px-4">
   <div class="w-full max-w-md">
 
     <!-- Heading -->
     <div class="text-center mb-8">
-      <a href="/index.php" class="inline-flex items-center gap-2 text-blue-600 font-bold text-2xl mb-4">
-        <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-            d="M8 7h12M8 12h12M8 17h12M4 7h.01M4 12h.01M4 17h.01"/>
-        </svg>
-        RideShare
+      <a href="/index.php" class="inline-flex items-center gap-2.5 text-[#0B2E25] font-extrabold text-2xl font-['Sora'] mb-4">
+        <img src="/assets/images/logo-mark.svg" alt="RideShare" class="w-9 h-9">
+        <span>Ride<span class="text-[#FF6B4A]">Share</span><span class="text-[#FFC531]">.</span></span>
       </a>
-      <h1 class="text-3xl font-bold text-gray-900">Welcome back</h1>
-      <p class="text-gray-500 mt-2">Sign in to continue your journey</p>
+      <h1 class="text-3xl font-extrabold text-[#0B2E25] font-['Sora']">Welcome back</h1>
+      <p class="text-[#4A5A54] mt-2 text-sm">Sign in to continue your journey</p>
     </div>
 
     <!-- Card -->

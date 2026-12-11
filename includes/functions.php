@@ -1,7 +1,11 @@
 <?php
 /**
- * General utility functions.
+ * General utility functions, constants, activity logging, and pagination helpers.
  */
+
+if (!defined('URGENT_WINDOW_MINUTES')) {
+    define('URGENT_WINDOW_MINUTES', 30);
+}
 
 /** Safely escape a value for HTML output. */
 function e(string $value): string {
@@ -32,6 +36,15 @@ function fmt_date(string $dt): string {
     }
 }
 
+/** Format a DATETIME/TIMESTAMP string as d-m-Y h:i A (for activity logs). */
+function fmt_log_datetime(string $dt): string {
+    try {
+        return (new DateTimeImmutable($dt))->format('d-m-Y h:i A');
+    } catch (Exception) {
+        return e($dt);
+    }
+}
+
 /** Format money (e.g. "₹ 250.00"). */
 function fmt_money(string|float $amount, string $symbol = '₹'): string {
     return $symbol . ' ' . number_format((float)$amount, 2);
@@ -42,19 +55,39 @@ function format_currency(string|float $amount, string $symbol = '₹'): string {
     return fmt_money($amount, $symbol);
 }
 
+/** Human-readable label for vehicle categories. */
+function vehicle_category_label(?string $category): string {
+    return match ($category) {
+        'two_wheeler'   => 'Two-wheeler',
+        'three_wheeler' => 'Three-wheeler',
+        'four_wheeler'  => 'Four-wheeler',
+        default         => 'Four-wheeler',
+    };
+}
+
+/** Human-readable label for ride gender preference. */
+function gender_preference_label(?string $pref): string {
+    return match ($pref) {
+        'female' => 'Female passengers only',
+        'male'   => 'Male passengers only',
+        default  => 'Anyone',
+    };
+}
+
 /**
- * Return a Tailwind badge class for a booking/ride status.
- * Returns an associative array [bg, text] of Tailwind classes.
+ * Return a Tailwind badge class for a booking/ride/user status.
  */
 function status_badge(string $status): array {
     return match ($status) {
         'published'  => ['bg' => 'bg-green-100',  'text' => 'text-green-800'],
         'confirmed'  => ['bg' => 'bg-green-100',  'text' => 'text-green-800'],
-        'pending'    => ['bg' => 'bg-amber-100',   'text' => 'text-amber-800'],
-        'completed'  => ['bg' => 'bg-blue-100',    'text' => 'text-blue-800'],
-        'rejected'   => ['bg' => 'bg-red-100',     'text' => 'text-red-800'],
-        'cancelled'  => ['bg' => 'bg-gray-100',    'text' => 'text-gray-600'],
-        default      => ['bg' => 'bg-gray-100',    'text' => 'text-gray-600'],
+        'active'     => ['bg' => 'bg-green-100',  'text' => 'text-green-800'],
+        'pending'    => ['bg' => 'bg-amber-100',  'text' => 'text-amber-800'],
+        'completed'  => ['bg' => 'bg-blue-100',   'text' => 'text-blue-800'],
+        'rejected'   => ['bg' => 'bg-red-100',    'text' => 'text-red-800'],
+        'suspended'  => ['bg' => 'bg-red-100',    'text' => 'text-red-800'],
+        'cancelled'  => ['bg' => 'bg-gray-100',   'text' => 'text-gray-600'],
+        default      => ['bg' => 'bg-gray-100',   'text' => 'text-gray-600'],
     };
 }
 
@@ -89,31 +122,67 @@ function render_flash(): void {
     $flash = flash_get();
     if ($flash === null) return;
 
-    $colors = match ($flash['type']) {
-        'success' => 'bg-green-50 border-green-400 text-green-800',
-        'error'   => 'bg-red-50 border-red-400 text-red-800',
-        'warning' => 'bg-amber-50 border-amber-400 text-amber-800',
-        default   => 'bg-blue-50 border-blue-400 text-blue-800',
+    $style = match ($flash['type']) {
+        'success' => 'bg-[#E8F5E9] border-[#C8E6C9] text-[#1B5E20]',
+        'error'   => 'bg-[#FEE2E2] border-[#FECACA] text-[#991B1B]',
+        'warning' => 'bg-[#FFF6DB] border-[#FFE699] text-[#9A6700]',
+        default   => 'bg-[#FFF6DB] border-[#FFE699] text-[#9A6700]',
     };
 
     printf(
-        '<div class="border-l-4 p-4 mb-6 rounded %s" role="alert"><p>%s</p></div>',
-        $colors,
+        '<div class="p-4 mb-6 rounded-xl border flex items-center justify-between text-sm shadow-sm %s" role="alert">
+           <span class="font-medium">%s</span>
+           <button type="button" onclick="this.parentElement.remove()" class="opacity-70 hover:opacity-100 font-bold ml-4">&times;</button>
+         </div>',
+        $style,
         e($flash['message'])
     );
 }
 
 /**
- * Paginate a list query.
- * Returns ['items' => array, 'total' => int, 'pages' => int, 'page' => int]
+ * Record an activity audit log entry.
+ * Call inside the same DB transaction as the state-changing operation.
+ */
+function log_activity(
+    PDO $pdo,
+    ?int $actorId,
+    string $actorRole,
+    string $action,
+    string $entityType,
+    ?int $entityId,
+    string $description
+): void {
+    $allowedRoles = ['passenger', 'driver', 'admin', 'system'];
+    if (!in_array($actorRole, $allowedRoles, true)) {
+        $actorRole = 'system';
+    }
+    $cleanDesc = mb_substr(trim($description), 0, 255);
+    $stmt = $pdo->prepare("
+        INSERT INTO activity_logs (actor_id, actor_role, action, entity_type, entity_id, description)
+        VALUES (:actor_id, :actor_role, :action, :entity_type, :entity_id, :description)
+    ");
+    $stmt->execute([
+        ':actor_id'    => $actorId,
+        ':actor_role'  => $actorRole,
+        ':action'      => mb_substr($action, 0, 60),
+        ':entity_type' => mb_substr($entityType, 0, 30),
+        ':entity_id'   => $entityId,
+        ':description' => $cleanDesc,
+    ]);
+}
+
+/**
+ * Paginate a list query safely with LIMIT/OFFSET.
+ * Returns ['items' => array, 'total' => int, 'pages' => int, 'page' => int, 'per_page' => int]
  */
 function paginate(string $sql, array $params, int $page, int $per_page = 15): array {
-    $pdo   = db();
-    $count = $pdo->prepare("SELECT COUNT(*) FROM ($sql) AS sub");
+    $pdo      = db();
+    $per_page = max(1, min(100, $per_page));
+    $count    = $pdo->prepare("SELECT COUNT(*) FROM ($sql) AS sub");
     $count->execute($params);
-    $total = (int)$count->fetchColumn();
-    $pages = max(1, (int)ceil($total / $per_page));
-    $page  = max(1, min($page, $pages));
+    $total  = (int)$count->fetchColumn();
+    $pages  = max(1, (int)ceil($total / $per_page));
+    $page   = max(1, min($page, $pages));
     $offset = ($page - 1) * $per_page;
 
     $stmt = $pdo->prepare("$sql LIMIT $per_page OFFSET $offset");
@@ -125,4 +194,42 @@ function paginate(string $sql, array $params, int $page, int $per_page = 15): ar
         'page'     => $page,
         'per_page' => $per_page,
     ];
+}
+
+/**
+ * Render accessible pagination controls preserving existing query parameters.
+ */
+function render_pagination(int $page, int $pages, array $queryParams = []): string {
+    if ($pages <= 1) {
+        return '';
+    }
+    unset($queryParams['page']);
+    $buildUrl = static function (int $targetPage) use ($queryParams): string {
+        $params = array_merge($queryParams, ['page' => $targetPage]);
+        return '?' . http_build_query($params);
+    };
+
+    $html = '<nav class="flex flex-wrap items-center justify-between gap-3 mt-6 pt-4 border-t border-[#E5DFD1]" aria-label="Pagination">';
+    $html .= '<span class="text-xs text-[#4A5A54] font-medium">Page <strong class="text-[#0B2E25]">' . $page . '</strong> of <strong class="text-[#0B2E25]">' . $pages . '</strong></span>';
+    $html .= '<div class="flex items-center gap-1.5">';
+
+    if ($page > 1) {
+        $html .= '<a href="' . e($buildUrl($page - 1)) . '" class="px-3 py-1.5 rounded-lg border border-[#E5DFD1] bg-white text-xs font-semibold text-[#0B2E25] hover:bg-[#FAF6EE]">&larr; Prev</a>';
+    }
+
+    $start = max(1, $page - 2);
+    $end   = min($pages, $page + 2);
+    for ($i = $start; $i <= $end; $i++) {
+        $active = ($i === $page)
+            ? 'bg-[#0F3D2E] text-white border-[#0F3D2E]'
+            : 'bg-white text-[#0B2E25] border-[#E5DFD1] hover:bg-[#FAF6EE]';
+        $html .= '<a href="' . e($buildUrl($i)) . '" class="px-3 py-1.5 rounded-lg border text-xs font-bold ' . $active . '">' . $i . '</a>';
+    }
+
+    if ($page < $pages) {
+        $html .= '<a href="' . e($buildUrl($page + 1)) . '" class="px-3 py-1.5 rounded-lg border border-[#E5DFD1] bg-white text-xs font-semibold text-[#0B2E25] hover:bg-[#FAF6EE]">Next &rarr;</a>';
+    }
+
+    $html .= '</div></nav>';
+    return $html;
 }
